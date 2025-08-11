@@ -2,156 +2,167 @@ module ToricCodes
 
 using Plots
 
-export ToricCode, resize!, B_p!, A_s!
+# Use the gr() backend for consistency and better performance
+gr()
 
-""" Small helpers """
-@inline idx(i, N) = mod(i, N) + 1              # 0‑based → 1‑based mod index
-@inline toggle!(M::AbstractMatrix, i, j) = (M[i, j] = !M[i, j])
+export ToricCode, A_s!, B_p!
 
-############################
-#  Data structure & create #
-############################
-
-"""
-    ToricCode(nx::Int, ny::Int = nx)
-
-Create an **nₓ × nᵧ** periodic square lattice (torus).  Internal edge
-arrays store one entry per *bond* rather than per geometric line; i.e.
-
-* `h_edges[y,x]`  toggles the bond from `(x, y)` to `(x+1 mod nx, y)`
-* `v_edges[y,x]`  toggles the bond from `(x, y)` to `(x, y+1 mod ny)`
-
-All indexing is 0‑based when you call `B_p!` and `A_s!`.
-"""
+# The main struct for the Toric Code
 mutable struct ToricCode
-    nx::Int
-    ny::Int
-    h_edges::BitMatrix        # (ny × nx)
-    v_edges::BitMatrix        # (ny × nx)
-    dual_plaq::BitMatrix      # (ny × nx)
+    N::Int
+    M::Int
+    # true = flipped (red), false = not flipped (black/invisible)
+    flipped_h::Matrix{Bool} # Horizontal qubits
+    flipped_v::Matrix{Bool} # Vertical qubits
     plt::Plots.Plot
 end
 
-function ToricCode(nx::Int, ny::Int = nx)
-    tc = ToricCode(nx, ny, falses(ny, nx), falses(ny, nx), falses(ny, nx), plot())
-    redraw!(tc)
-    tc
+# Forward declaration for the constructor
+function ToricCode(N::Int, M::Int=N)
+    # Initialize qubit states to all false (not flipped)
+    flipped_h = falses(N, M)
+    flipped_v = falses(N, M)
+    
+    # Create a placeholder plot object
+    plt = plot()
+
+    # Create the struct instance
+    tc = ToricCode(N, M, flipped_h, flipped_v, plt)
+    
+    # Perform the initial draw
+    draw_plot_from_state!(tc)
+    
+    return tc
 end
 
-function resize!(tc::ToricCode, nx::Int, ny::Int = nx)
-    tc.nx, tc.ny = nx, ny
-    tc.h_edges   = falses(ny, nx)
-    tc.v_edges   = falses(ny, nx)
-    tc.dual_plaq = falses(ny, nx)
-    redraw!(tc)
-    tc
+#=
+This is the main drawing function. It completely regenerates the plot
+based on the current state of the qubits.
+=#
+function draw_plot_from_state!(tc::ToricCode)
+    N, M = tc.N, tc.M
+    
+    # Create a fresh plot canvas
+    tc.plt = plot(
+        aspect_ratio=:equal,
+        legend=false,
+        framestyle=:none,
+        xticks=false,
+        yticks=false,
+        xlims=(-0.5, N + 0.5),
+        ylims=(-0.5, M + 0.5),
+        bg=:white
+    )
+
+    # --- THIS SECTION IS FIXED ---
+    # Draw the base grid correctly with two simple loops.
+    # Draw all horizontal grid lines
+    for j in 0:M
+        plot!(tc.plt, [0, N], [j, j], color=:black, lw=1)
+    end
+    # Draw all vertical grid lines
+    for i in 0:N
+        plot!(tc.plt, [i, i], [0, M], color=:black, lw=1)
+    end
+    # --- END OF FIX ---
+
+    # Draw the flipped (red) bonds on top
+    # Note: Using 1-based indexing for arrays and 0-based for plotting coordinates
+    for r_idx in 1:N, c_idx in 1:M
+        # Draw flipped horizontal bonds
+        if tc.flipped_h[r_idx, c_idx]
+            # h-qubit at (r_idx, c_idx) connects vertex (r_idx-1, c_idx-1) to (r_idx, c_idx-1)
+            plot!(tc.plt, [r_idx - 1, r_idx], [c_idx - 1, c_idx - 1], color=:red, lw=3, label="")
+        end
+        
+        # Draw flipped vertical bonds
+        if tc.flipped_v[r_idx, c_idx]
+            # v-qubit at (r_idx, c_idx) connects vertex (r_idx-1, c_idx-1) to (r_idx-1, c_idx)
+            plot!(tc.plt, [r_idx - 1, r_idx - 1], [c_idx - 1, c_idx], color=:red, lw=3, label="")
+        end
+    end
 end
 
-###############################
-# Graphic back‑end (Plots.jl) #
-###############################
 
-function collect_segments(tc::ToricCode)
-    black = Tuple{Vector{Float64}, Vector{Float64}}[]
-    red   = Tuple{Vector{Float64}, Vector{Float64}}[]
-
-    # horizontal bonds
-    for y in 0:tc.ny-1, x in 0:tc.nx-1
-        seg = ([x, x+1], [y, y])
-        (tc.h_edges[y+1, x+1] ? push!(red, seg) : push!(black, seg))
+# Helper to draw a bond on the DUAL lattice with PBC
+function draw_dual_bond!(plt, p1_center, p2_center, N, M; kwargs...)
+    r1, c1 = p1_center; r2, c2 = p2_center
+    if abs(r1 - r2) >= N - 1 # Horizontal wrap
+        p_left, p_right = r1 < r2 ? (p1_center, p2_center) : (p2_center, p1_center)
+        plot!(plt, [p_right[1], N], [p_right[2], p_right[2]]; label="", kwargs...)
+        plot!(plt, [p_left[1], 0], [p_left[2], p_left[2]]; label="", kwargs...)
+    elseif abs(c1 - c2) >= M - 1 # Vertical wrap
+        p_bot, p_top = c1 < c2 ? (p1_center, p2_center) : (p2_center, p1_center)
+        plot!(plt, [p_top[1], p_top[1]], [p_top[2], M]; label="", kwargs...)
+        plot!(plt, [p_bot[1], p_bot[1]], [p_bot[2], 0]; label="", kwargs...)
+    else # Standard bond
+        plot!(plt, [r1, r2], [c1, c2]; label="", kwargs...)
     end
-    # vertical bonds
-    for y in 0:tc.ny-1, x in 0:tc.nx-1
-        seg = ([x, x], [y, y+1])
-        (tc.v_edges[y+1, x+1] ? push!(red, seg) : push!(black, seg))
-    end
-    black, red
 end
-
-function collect_dual_segments(tc::ToricCode)
-    dashed = Tuple{Vector{Float64}, Vector{Float64}}[]
-    for y in 0:tc.ny-1, x in 0:tc.nx-1
-        tc.dual_plaq[y+1, x+1] || continue
-        # centre (x+0.5, y+0.5)
-        push!(dashed, ([x,   x+1], [y+0.5, y+0.5]))    # bottom
-        push!(dashed, ([x+1, x+1], [y,     y+1  ]))    # right
-        push!(dashed, ([x,   x+1], [y+0.5, y+0.5]))    # top (same y)
-        push!(dashed, ([x,   x  ], [y,     y+1  ]))    # left
-    end
-    dashed
-end
-
-function redraw!(tc::ToricCode)
-    black, red = collect_segments(tc)
-    dashed     = collect_dual_segments(tc)
-
-        # add ½‑cell padding so boundary bonds aren’t clipped by the axis box
-    margin = 0.5
-    plt = plot(; aspect_ratio = 1,
-                 xlim = (-margin, tc.nx + margin),
-                 ylim = (-margin, tc.ny + margin),
-                 legend = false, framestyle = :none,
-                 )
-
-    for (xs, ys) in black
-        plot!(plt, xs, ys, color = :black, linewidth = 2)
-    end
-    for (xs, ys) in red
-        plot!(plt, xs, ys, color = :red, linewidth = 4)
-    end
-    for (xs, ys) in dashed
-        plot!(plt, xs, ys, color = :gray, linewidth = 2, linestyle = :dash)
-    end
-
-    tc.plt = plt
-end
-
-############################
-# Toric‑code operators      #
-############################
 
 """
-    B_p!(tc, (px, py))
+    B_p!(tc::ToricCode, p::Tuple{Int, Int})
 
-Plaquette operator **Bᵖ** on plaquette `(px, py)` (0‑based, periodic).
+Applies an X operator loop to plaquette `p`. This toggles the state
+of the 4 surrounding qubits and redraws the lattice.
 """
 function B_p!(tc::ToricCode, p::Tuple{Int, Int})
-    (px, py) = p
-    @assert px ≥ 0 && py ≥ 0 "negative index"
+    r, c = p # 0-indexed plaquette coordinate
+    N, M = tc.N, tc.M
 
-    # horizontal edges: top and bottom
-    toggle!(tc.h_edges, idx(py,   tc.ny), idx(px,   tc.nx))
-    toggle!(tc.h_edges, idx(py+1, tc.ny), idx(px,   tc.nx))
-    # vertical edges: left and right
-    toggle!(tc.v_edges, idx(py, tc.ny),   idx(px,     tc.nx))
-    toggle!(tc.v_edges, idx(py, tc.ny),   idx(px+1,   tc.nx))
+    # Convert 0-based user coords to 1-based Julia indices with PBC
+    # Plaquette (r,c) is bounded by h-qubits (r,c) & (r,c+1) and v-qubits (r,c) & (r+1,c)
+    h_bot_idx = (mod(r, N) + 1, mod(c, M) + 1)
+    h_top_idx = (mod(r, N) + 1, mod(c + 1, M) + 1)
+    v_left_idx = (mod(r, N) + 1, mod(c, M) + 1)
+    v_right_idx = (mod(r + 1, N) + 1, mod(c, M) + 1)
 
-    redraw!(tc)
-    tc
+    # Toggle the state of the 4 qubits
+    tc.flipped_h[h_bot_idx...] = !tc.flipped_h[h_bot_idx...]
+    tc.flipped_h[h_top_idx...] = !tc.flipped_h[h_top_idx...]
+    tc.flipped_v[v_left_idx...] = !tc.flipped_v[v_left_idx...]
+    tc.flipped_v[v_right_idx...] = !tc.flipped_v[v_right_idx...]
+    
+    # Redraw the entire plot from the new state
+    draw_plot_from_state!(tc)
 end
 
 """
-    A_s!(tc, (sx, sy))
+    A_s!(tc::ToricCode, v::Tuple{Int, Int})
 
-Star operator **Aˢ** on site `(sx, sy)` (0‑based, periodic).
+Applies a Z operator star to vertex `v`. This toggles the state of the 4
+surrounding qubits and redraws the lattice, then adds the dual syndrome plot.
 """
-function A_s!(tc::ToricCode, s::Tuple{Int, Int})
-    (sx, sy) = s
-    @assert sx ≥ 0 && sy ≥ 0 "negative index"
+function A_s!(tc::ToricCode, v::Tuple{Int, Int})
+    r, c = v # 0-indexed vertex coordinate
+    N, M = tc.N, tc.M
+    
+    # Convert 0-based user coords to 1-based Julia indices with PBC
+    # Vertex (r,c) is touched by h-qubits (r,c) & (r-1,c) and v-qubits (r,c) & (r,c-1)
+    h_right_idx = (mod(r, N) + 1, mod(c, M) + 1)
+    h_left_idx = (mod(r - 1, N) + 1, mod(c, M) + 1)
+    v_up_idx = (mod(r, N) + 1, mod(c, M) + 1)
+    v_down_idx = (mod(r, N) + 1, mod(c - 1, M) + 1)
+    
+    # Toggle the state of the 4 qubits
+    tc.flipped_h[h_right_idx...] = !tc.flipped_h[h_right_idx...]
+    tc.flipped_h[h_left_idx...] = !tc.flipped_h[h_left_idx...]
+    tc.flipped_v[v_up_idx...] = !tc.flipped_v[v_up_idx...]
+    tc.flipped_v[v_down_idx...] = !tc.flipped_v[v_down_idx...]
 
-    # horizontal bonds incident to the site
-    toggle!(tc.h_edges, idx(sy, tc.ny), idx(sx,   tc.nx))       # bond to +x
-    toggle!(tc.h_edges, idx(sy, tc.ny), idx(sx-1, tc.nx))       # bond from −x
+    # Redraw the entire primal lattice from the new state
+    draw_plot_from_state!(tc)
+    
+    # Now, draw the dual syndrome on top of the updated plot
+    p_ur_center = (r + 0.5, c + 0.5)
+    p_ul_center = (mod(r - 1, N) + 0.5, c + 0.5)
+    p_lr_center = (r + 0.5, mod(c - 1, M) + 0.5)
+    p_ll_center = (mod(r - 1, N) + 0.5, mod(c - 1, M) + 0.5)
 
-    # vertical bonds incident to the site
-    toggle!(tc.v_edges, idx(sy,   tc.ny), idx(sx, tc.nx))       # bond to +y
-    toggle!(tc.v_edges, idx(sy-1, tc.ny), idx(sx, tc.nx))       # bond from −y
-
-    # dual plaquette centred at (sx+½, sy+½)
-    toggle!(tc.dual_plaq, idx(sy, tc.ny), idx(sx, tc.nx))
-
-    redraw!(tc)
-    tc
+    draw_dual_bond!(tc.plt, p_ul_center, p_ur_center, N, M; color=:dimgray, lw=2, style=:dash)
+    draw_dual_bond!(tc.plt, p_ur_center, p_lr_center, N, M; color=:dimgray, lw=2, style=:dash)
+    draw_dual_bond!(tc.plt, p_lr_center, p_ll_center, N, M; color=:dimgray, lw=2, style=:dash)
+    draw_dual_bond!(tc.plt, p_ll_center, p_ul_center, N, M; color=:dimgray, lw=2, style=:dash)
 end
 
-end # module
+end # module ToricCodes

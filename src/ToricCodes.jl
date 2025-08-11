@@ -7,82 +7,32 @@ gr()
 
 export ToricCode, A_s!, B_p!
 
-# The main struct for the Toric Code
+# The main struct, now with state tracking for both primal errors and dual syndromes
 mutable struct ToricCode
     N::Int
     M::Int
-    # true = flipped (red), false = not flipped (black/invisible)
-    flipped_h::Matrix{Bool} # Horizontal qubits
-    flipped_v::Matrix{Bool} # Vertical qubits
+    flipped_h::Matrix{Bool}       # Primal lattice: true = flipped horizontal bond (red)
+    flipped_v::Matrix{Bool}       # Primal lattice: true = flipped vertical bond (red)
+    syndrome_vis::Matrix{Bool}    # Dual lattice: true = dashed syndrome at this vertex
     plt::Plots.Plot
 end
 
 # Forward declaration for the constructor
 function ToricCode(N::Int, M::Int=N)
-    # Initialize qubit states to all false (not flipped)
+    # Initialize all states to false (no errors or syndromes)
     flipped_h = falses(N, M)
     flipped_v = falses(N, M)
-    
-    # Create a placeholder plot object
-    plt = plot()
+    syndrome_vis = falses(N, M)
+    plt = plot() # Placeholder
 
     # Create the struct instance
-    tc = ToricCode(N, M, flipped_h, flipped_v, plt)
+    tc = ToricCode(N, M, flipped_h, flipped_v, syndrome_vis, plt)
     
-    # Perform the initial draw
-    draw_plot_from_state!(tc)
+    # Perform the initial, clean draw
+    redraw_plot!(tc)
     
     return tc
 end
-
-#=
-This is the main drawing function. It completely regenerates the plot
-based on the current state of the qubits.
-=#
-function draw_plot_from_state!(tc::ToricCode)
-    N, M = tc.N, tc.M
-    
-    # Create a fresh plot canvas
-    tc.plt = plot(
-        aspect_ratio=:equal,
-        legend=false,
-        framestyle=:none,
-        xticks=false,
-        yticks=false,
-        xlims=(-0.5, N + 0.5),
-        ylims=(-0.5, M + 0.5),
-        bg=:white
-    )
-
-    # --- THIS SECTION IS FIXED ---
-    # Draw the base grid correctly with two simple loops.
-    # Draw all horizontal grid lines
-    for j in 0:M
-        plot!(tc.plt, [0, N], [j, j], color=:black, lw=1)
-    end
-    # Draw all vertical grid lines
-    for i in 0:N
-        plot!(tc.plt, [i, i], [0, M], color=:black, lw=1)
-    end
-    # --- END OF FIX ---
-
-    # Draw the flipped (red) bonds on top
-    # Note: Using 1-based indexing for arrays and 0-based for plotting coordinates
-    for r_idx in 1:N, c_idx in 1:M
-        # Draw flipped horizontal bonds
-        if tc.flipped_h[r_idx, c_idx]
-            # h-qubit at (r_idx, c_idx) connects vertex (r_idx-1, c_idx-1) to (r_idx, c_idx-1)
-            plot!(tc.plt, [r_idx - 1, r_idx], [c_idx - 1, c_idx - 1], color=:red, lw=3, label="")
-        end
-        
-        # Draw flipped vertical bonds
-        if tc.flipped_v[r_idx, c_idx]
-            # v-qubit at (r_idx, c_idx) connects vertex (r_idx-1, c_idx-1) to (r_idx-1, c_idx)
-            plot!(tc.plt, [r_idx - 1, r_idx - 1], [c_idx - 1, c_idx], color=:red, lw=3, label="")
-        end
-    end
-end
-
 
 # Helper to draw a bond on the DUAL lattice with PBC
 function draw_dual_bond!(plt, p1_center, p2_center, N, M; kwargs...)
@@ -100,22 +50,66 @@ function draw_dual_bond!(plt, p1_center, p2_center, N, M; kwargs...)
     end
 end
 
+#=
+This is the single source of truth for drawing. It completely regenerates
+the plot based on the current state stored in the ToricCode object.
+=#
+function redraw_plot!(tc::ToricCode)
+    N, M = tc.N, tc.M
+    
+    # Create a fresh plot canvas
+    tc.plt = plot(
+        aspect_ratio=:equal, legend=false, framestyle=:none,
+        xticks=false, yticks=false, xlims=(-0.5, N + 0.5),
+        ylims=(-0.5, M + 0.5), bg=:white
+    )
+
+    # Draw the base grid
+    for j in 0:M; plot!(tc.plt, [0, N], [j, j], color=:black, lw=1); end
+    for i in 0:N; plot!(tc.plt, [i, i], [0, M], color=:black, lw=1); end
+
+    # Draw the flipped (red) bonds from state
+    for r_idx in 1:N, c_idx in 1:M
+        if tc.flipped_h[r_idx, c_idx]
+            plot!(tc.plt, [r_idx - 1, r_idx], [c_idx - 1, c_idx - 1], color=:red, lw=3, label="")
+        end
+        if tc.flipped_v[r_idx, c_idx]
+            plot!(tc.plt, [r_idx - 1, r_idx - 1], [c_idx - 1, c_idx], color=:red, lw=3, label="")
+        end
+    end
+
+    # Draw the dashed syndromes from state
+    for r_idx in 1:N, c_idx in 1:M
+        if tc.syndrome_vis[r_idx, c_idx]
+            r, c = r_idx - 1, c_idx - 1 # 0-indexed logic
+            p_ur = (r + 0.5, c + 0.5)
+            p_ul = (mod(r - 1, N) + 0.5, c + 0.5)
+            p_lr = (r + 0.5, mod(c - 1, M) + 0.5)
+            p_ll = (mod(r - 1, N) + 0.5, mod(c - 1, M) + 0.5)
+
+            draw_dual_bond!(tc.plt, p_ul, p_ur, N, M; color=:dimgray, lw=2, style=:dash)
+            draw_dual_bond!(tc.plt, p_ur, p_lr, N, M; color=:dimgray, lw=2, style=:dash)
+            draw_dual_bond!(tc.plt, p_lr, p_ll, N, M; color=:dimgray, lw=2, style=:dash)
+            draw_dual_bond!(tc.plt, p_ll, p_ul, N, M; color=:dimgray, lw=2, style=:dash)
+        end
+    end
+end
+
 """
     B_p!(tc::ToricCode, p::Tuple{Int, Int})
-
-Applies an X operator loop to plaquette `p`. This toggles the state
-of the 4 surrounding qubits and redraws the lattice.
+Toggles the 4 qubits around plaquette `p` and redraws the lattice.
 """
 function B_p!(tc::ToricCode, p::Tuple{Int, Int})
-    r, c = p # 0-indexed plaquette coordinate
     N, M = tc.N, tc.M
+    # Normalize inputs to be within the lattice bounds
+    r = mod(p[1], N)
+    c = mod(p[2], M)
 
-    # Convert 0-based user coords to 1-based Julia indices with PBC
-    # Plaquette (r,c) is bounded by h-qubits (r,c) & (r,c+1) and v-qubits (r,c) & (r+1,c)
-    h_bot_idx = (mod(r, N) + 1, mod(c, M) + 1)
-    h_top_idx = (mod(r, N) + 1, mod(c + 1, M) + 1)
-    v_left_idx = (mod(r, N) + 1, mod(c, M) + 1)
-    v_right_idx = (mod(r + 1, N) + 1, mod(c, M) + 1)
+    # Convert to 1-based Julia indices
+    h_bot_idx = (r + 1, c + 1)
+    h_top_idx = (r + 1, mod(c + 1, M) + 1)
+    v_left_idx = (r + 1, c + 1)
+    v_right_idx = (mod(r + 1, N) + 1, c + 1)
 
     # Toggle the state of the 4 qubits
     tc.flipped_h[h_bot_idx...] = !tc.flipped_h[h_bot_idx...]
@@ -124,45 +118,38 @@ function B_p!(tc::ToricCode, p::Tuple{Int, Int})
     tc.flipped_v[v_right_idx...] = !tc.flipped_v[v_right_idx...]
     
     # Redraw the entire plot from the new state
-    draw_plot_from_state!(tc)
+    redraw_plot!(tc)
 end
 
 """
     A_s!(tc::ToricCode, v::Tuple{Int, Int})
-
-Applies a Z operator star to vertex `v`. This toggles the state of the 4
-surrounding qubits and redraws the lattice, then adds the dual syndrome plot.
+Toggles the 4 qubits around vertex `v` AND toggles the dual syndrome
+visualization at `v`, then redraws the lattice.
 """
 function A_s!(tc::ToricCode, v::Tuple{Int, Int})
-    r, c = v # 0-indexed vertex coordinate
     N, M = tc.N, tc.M
+    # Normalize inputs to be within the lattice bounds
+    r = mod(v[1], N)
+    c = mod(v[2], M)
     
-    # Convert 0-based user coords to 1-based Julia indices with PBC
-    # Vertex (r,c) is touched by h-qubits (r,c) & (r-1,c) and v-qubits (r,c) & (r,c-1)
-    h_right_idx = (mod(r, N) + 1, mod(c, M) + 1)
-    h_left_idx = (mod(r - 1, N) + 1, mod(c, M) + 1)
-    v_up_idx = (mod(r, N) + 1, mod(c, M) + 1)
-    v_down_idx = (mod(r, N) + 1, mod(c - 1, M) + 1)
+    # Convert to 1-based Julia indices
+    v_idx = (r + 1, c + 1)
+    h_right_idx = (r + 1, c + 1)
+    h_left_idx = (mod(r - 1, N) + 1, c + 1)
+    v_up_idx = (r + 1, c + 1)
+    v_down_idx = (r + 1, mod(c - 1, M) + 1)
     
-    # Toggle the state of the 4 qubits
+    # Toggle the state of the 4 primal qubits
     tc.flipped_h[h_right_idx...] = !tc.flipped_h[h_right_idx...]
     tc.flipped_h[h_left_idx...] = !tc.flipped_h[h_left_idx...]
     tc.flipped_v[v_up_idx...] = !tc.flipped_v[v_up_idx...]
     tc.flipped_v[v_down_idx...] = !tc.flipped_v[v_down_idx...]
 
-    # Redraw the entire primal lattice from the new state
-    draw_plot_from_state!(tc)
-    
-    # Now, draw the dual syndrome on top of the updated plot
-    p_ur_center = (r + 0.5, c + 0.5)
-    p_ul_center = (mod(r - 1, N) + 0.5, c + 0.5)
-    p_lr_center = (r + 0.5, mod(c - 1, M) + 0.5)
-    p_ll_center = (mod(r - 1, N) + 0.5, mod(c - 1, M) + 0.5)
+    # Toggle the state of the dual syndrome visualization
+    tc.syndrome_vis[v_idx...] = !tc.syndrome_vis[v_idx...]
 
-    draw_dual_bond!(tc.plt, p_ul_center, p_ur_center, N, M; color=:dimgray, lw=2, style=:dash)
-    draw_dual_bond!(tc.plt, p_ur_center, p_lr_center, N, M; color=:dimgray, lw=2, style=:dash)
-    draw_dual_bond!(tc.plt, p_lr_center, p_ll_center, N, M; color=:dimgray, lw=2, style=:dash)
-    draw_dual_bond!(tc.plt, p_ll_center, p_ul_center, N, M; color=:dimgray, lw=2, style=:dash)
+    # Redraw the entire plot from the new state
+    redraw_plot!(tc)
 end
 
 end # module ToricCodes
